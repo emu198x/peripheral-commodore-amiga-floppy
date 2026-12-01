@@ -1070,6 +1070,43 @@ mod tests {
     }
 
     #[test]
+    fn flush_write_skips_sectors_naming_a_track_the_image_has_not_got() {
+        let mut drive = AmigaFloppyDrive::new();
+        drive.insert_disk(Adf::from_bytes(vec![0; DD.len()]).expect("valid"));
+
+        // Track 200 is cylinder 100: a foreign or damaged disk's address,
+        // past the DD image's 80 cylinders.
+        let mut track = vec![0u8; 11 * 512];
+        track[0] = 0xAB;
+        let mfm = mfm::encode_mfm_track(&track, 200, 11);
+        for w in mfm.as_chunks::<2>().0.iter() {
+            drive.note_write_mfm_word((u16::from(w[0]) << 8) | u16::from(w[1]));
+        }
+
+        assert_eq!(drive.flush_write_capture(), 0, "no sector fits the image");
+        let saved = drive.save_adf().expect("disk present");
+        assert!(saved.iter().all(|&b| b == 0), "the image is unchanged");
+    }
+
+    #[test]
+    fn adf_has_no_track_past_its_last_cylinder() {
+        let image = AdfDiskImage::new(Adf::from_bytes(vec![0; DD.len()]).expect("valid"));
+        assert!(image.encode_mfm_track(79, 1).is_some());
+        assert!(image.encode_mfm_track(80, 0).is_none());
+    }
+
+    #[test]
+    fn acknowledging_an_empty_drive_leaves_dskchange_asserted() {
+        let mut drive = AmigaFloppyDrive::new();
+        assert!(drive.status().disk_change, "no disk at power-on");
+        drive.acknowledge_disk_change();
+        assert!(
+            drive.status().disk_change,
+            "only a step pulse with a disk present clears /DSKCHANGE"
+        );
+    }
+
+    #[test]
     fn flush_write_no_disk_returns_zero() {
         let mut drive = AmigaFloppyDrive::new();
         drive.note_write_mfm_word(0x4489);
