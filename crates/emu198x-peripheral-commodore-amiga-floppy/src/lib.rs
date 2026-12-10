@@ -326,7 +326,7 @@ pub const NO_DRIVE_ID: u32 = 0x0000_0000;
 /// DF0 keeps the stream it has always given here, which reads as
 /// [`NO_DRIVE_ID`] once inverted, so one-drive boots are unchanged.
 /// WinUAE models the A500 and A2000 internal drive the same way
-/// (`emulators/amiga/WinUAE/disk.cpp`). Internal drives that do answer,
+/// (`disk.cpp`). Internal drives that do answer,
 /// such as the A3000's and A4000's high-density drive, are not modelled.
 pub const INTERNAL_DRIVE_ID: u32 = NO_DRIVE_ID;
 
