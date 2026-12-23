@@ -14,7 +14,7 @@ use format198x_commodore_amiga_adf::{Image, ImageMut};
 // `Adf` hands these back — its error, its geometry, and the two geometries an
 // Amiga floppy comes in — so a caller cannot use it without being able to name
 // them.
-pub use format198x_commodore_amiga_adf::{DD, Error as AdfError, Geometry, HD};
+pub use format198x_commodore_amiga_adf::{DD, DD_82, Error as AdfError, Geometry, HD};
 use mfm::{decode_mfm_track, encode_mfm_track};
 use serde::{Deserialize, Serialize};
 
@@ -1093,6 +1093,19 @@ mod tests {
         let image = AdfDiskImage::new(Adf::from_bytes(vec![0; DD.len()]).expect("valid"));
         assert!(image.encode_mfm_track(79, 1).is_some());
         assert!(image.encode_mfm_track(80, 0).is_none());
+    }
+
+    #[test]
+    fn an_82_cylinder_image_keeps_its_last_two_cylinders() {
+        let mut bytes = vec![0; DD_82.len()];
+        bytes[DD.len()..].fill(0xA7);
+        let mut drive = AmigaFloppyDrive::new();
+        drive.insert_disk(Adf::from_bytes(bytes.clone()).expect("valid"));
+        assert_eq!(drive.save_adf().expect("disk present"), bytes);
+
+        let image = AdfDiskImage::new(Adf::from_bytes(bytes).expect("valid"));
+        assert!(image.encode_mfm_track(81, 1).is_some());
+        assert!(image.encode_mfm_track(82, 0).is_none());
     }
 
     #[test]
