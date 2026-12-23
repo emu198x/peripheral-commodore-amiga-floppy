@@ -168,6 +168,29 @@ impl DiskImage for AdfDiskImage {
     }
 }
 
+/// The furthest cylinder the head can reach.
+///
+/// AmigaDOS formats cylinders 0 to 79, but the mechanism steps on past them,
+/// and disks were written there. vAmiga and WinUAE both stop at 83; no drive
+/// maker's figure has been found.
+pub const MAX_CYLINDER: u32 = 83;
+
+/// What the head reads from a track that was never formatted: noise.
+///
+/// The bits are fixed for each track, so a run can be repeated.
+fn unformatted_track(cyl: u32, head: u32, sectors_per_track: u32) -> Vec<u8> {
+    // xorshift32, which needs a seed other than zero.
+    let mut state = 0x9E37_79B9 ^ (cyl * 2 + head);
+    (0..mfm::mfm_track_bytes(sectors_per_track))
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
 /// E-clock ticks for motor spin-up (~500ms at 709 kHz).
 const MOTOR_SPINUP_TICKS: u32 = 350_000;
 /// A 300-RPM drive completes five revolutions per second.
@@ -206,7 +229,7 @@ pub struct AmigaFloppyDriveDiagnosticSnapshot {
     pub sectors_per_track: Option<u32>,
     /// Whether the selected, spinning drive can currently supply read data.
     pub read_data_available: bool,
-    /// Current cylinder, in the range 0..=79.
+    /// Current cylinder, in the range 0..=[`MAX_CYLINDER`].
     pub cylinder: u32,
     /// Current head side, either 0 or 1.
     pub head: u32,
@@ -480,7 +503,7 @@ impl AmigaFloppyDrive {
         if step_edge && self.selected {
             self.step_event_counter = self.step_event_counter.wrapping_add(1);
             if dir_inward {
-                if self.cylinder < 79 {
+                if self.cylinder < MAX_CYLINDER {
                     self.cylinder += 1;
                 }
             } else if self.cylinder > 0 {
@@ -553,10 +576,17 @@ impl AmigaFloppyDrive {
     }
 
     /// Encode the current track as raw MFM data. Returns `None` if no disk.
+    ///
+    /// Past the last track the disk has, this is the noise of an unformatted
+    /// surface, so a read there finishes with bad data instead of stalling.
     pub fn encode_mfm_track(&self) -> Option<Vec<u8>> {
-        self.disk
-            .as_ref()?
-            .encode_mfm_track(self.cylinder, self.head)
+        let disk = self.disk.as_ref()?;
+        Some(
+            disk.encode_mfm_track(self.cylinder, self.head)
+                .unwrap_or_else(|| {
+                    unformatted_track(self.cylinder, self.head, disk.sectors_per_track())
+                }),
+        )
     }
 
     pub fn read_data_available(&self) -> bool {
@@ -731,14 +761,62 @@ mod tests {
     }
 
     #[test]
-    fn no_step_above_79() {
+    fn no_step_past_the_end_of_the_heads_travel() {
         let mut drive = AmigaFloppyDrive::new();
-        // Move to track 79
-        for _ in 0..80 {
+        for _ in 0..100 {
             drive.update_control(false, true, false, true, true);
             drive.update_control(true, true, false, true, true);
         }
-        assert_eq!(drive.cylinder(), 79);
+        assert_eq!(drive.cylinder(), MAX_CYLINDER);
+    }
+
+    #[test]
+    fn the_head_reads_the_last_cylinders_of_an_82_cylinder_disk() {
+        let mut bytes = vec![0; DD_82.len()];
+        bytes[DD.len()..].fill(0xA7);
+        let mut drive = AmigaFloppyDrive::new();
+        drive.insert_disk(Adf::from_bytes(bytes).expect("valid"));
+        for _ in 0..81 {
+            drive.update_control(false, true, true, true, true);
+            drive.update_control(true, true, true, true, true);
+        }
+        let track = drive.encode_mfm_track().expect("disk present");
+        let words: Vec<u16> = track
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|w| u16::from_be_bytes(*w))
+            .collect();
+        let sectors = decode_mfm_track(&words);
+        assert_eq!(sectors.len(), 11);
+        for sector in &sectors {
+            assert_eq!(sector.track, 81 * 2 + 1);
+            assert!(sector.data.iter().all(|&b| b == 0xA7));
+        }
+    }
+
+    #[test]
+    fn past_the_disks_last_track_the_head_reads_noise() {
+        for (geometry, len) in [(DD, mfm::MFM_TRACK_BYTES), (HD, mfm::MFM_TRACK_BYTES * 2)] {
+            let mut drive = AmigaFloppyDrive::new();
+            drive.insert_disk(Adf::from_bytes(vec![0; geometry.len()]).expect("valid"));
+            let formatted = drive.encode_mfm_track().expect("disk present");
+            for _ in 0..80 {
+                drive.update_control(false, true, false, true, true);
+                drive.update_control(true, true, false, true, true);
+            }
+            let noise = drive.encode_mfm_track().expect("a read must not stall");
+            assert_eq!(noise.len(), len);
+            assert_eq!(noise.len(), formatted.len());
+            assert_eq!(drive.encode_mfm_track(), Some(noise.clone()), "repeatable");
+            let words: Vec<u16> = noise
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|w| u16::from_be_bytes(*w))
+                .collect();
+            assert!(decode_mfm_track(&words).is_empty(), "no sectors in noise");
+        }
     }
 
     #[test]

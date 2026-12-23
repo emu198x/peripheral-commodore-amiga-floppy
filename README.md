@@ -82,6 +82,11 @@ These are places where I don't know that the crate is right.
   allows. vAmigaTS shows it in `step3` and `step4`, and no photo of an A500
   has settled it.
   ([emu198x#2475](https://github.com/emu198x/emu198x/issues/2475))
+- **How far the head travels.** It stops at cylinder 83, as in vAmiga and
+  WinUAE. I found no drive maker's figure. Disks written to cylinder 81 show
+  that real drives go at least that far.
+- **Unformatted tracks.** Past a disk's last track the head reads noise. The
+  crate repeats the same noise on every turn, and a real drive would not.
 
 ## Not modelled
 

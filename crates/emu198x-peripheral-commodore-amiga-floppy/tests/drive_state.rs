@@ -15,7 +15,9 @@
 //! verbatim when Phase 2 / Phase 3 land.
 
 use emu198x_peripheral_commodore_amiga_floppy::{Adf, DD};
-use emu198x_peripheral_commodore_amiga_floppy::{AmigaFloppyDrive, INTERNAL_DRIVE_ID};
+use emu198x_peripheral_commodore_amiga_floppy::{
+    AmigaFloppyDrive, INTERNAL_DRIVE_ID, MAX_CYLINDER,
+};
 
 /// Matches the archive's private `MOTOR_SPINUP_TICKS` constant.
 const MOTOR_SPINUP_TICKS: u32 = 350_000;
@@ -37,16 +39,16 @@ fn with_blank_disk() -> AmigaFloppyDrive {
 }
 
 #[test]
-fn head_steps_inward_up_to_cylinder_79() {
+fn head_steps_inward_to_the_end_of_its_travel() {
     let mut drive = AmigaFloppyDrive::new();
-    for _ in 0..80 {
+    for _ in 0..100 {
         // Step falling edge: prev deasserted (false/high), now
         // asserted (true/low). update_control takes (step, dir_in,
         // side, sel, motor); dir_in=true steps inward.
         drive.update_control(false, true, false, true, true);
         drive.update_control(true, true, false, true, true);
     }
-    assert_eq!(drive.cylinder(), 79, "clamp at outer 80-cylinder limit");
+    assert_eq!(drive.cylinder(), MAX_CYLINDER, "clamp at the inner stop");
 }
 
 #[test]
