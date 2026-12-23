@@ -1096,6 +1096,27 @@ mod tests {
     }
 
     #[test]
+    fn a_high_density_track_holds_all_22_sectors() {
+        let mut bytes = vec![0; HD.len()];
+        for (n, sector) in bytes.chunks_mut(512).take(22).enumerate() {
+            sector.fill(n as u8 + 1);
+        }
+        let image = AdfDiskImage::new(Adf::from_bytes(bytes).expect("valid"));
+        let track = image.encode_mfm_track(0, 0).expect("track 0");
+        let words: Vec<u16> = track
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|w| u16::from_be_bytes(*w))
+            .collect();
+        let sectors = decode_mfm_track(&words);
+        assert_eq!(sectors.len(), 22);
+        for sector in &sectors {
+            assert!(sector.data.iter().all(|&b| b == sector.sector + 1));
+        }
+    }
+
+    #[test]
     fn an_82_cylinder_image_keeps_its_last_two_cylinders() {
         let mut bytes = vec![0; DD_82.len()];
         bytes[DD.len()..].fill(0xA7);

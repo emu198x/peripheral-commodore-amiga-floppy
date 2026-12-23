@@ -25,10 +25,19 @@
 //! output byte. Clock bits occupy positions 1,3,5,7 and are filled in
 //! afterwards.
 
-/// Size of one MFM-encoded track in bytes. 11 sectors × 1088 bytes =
+/// Size of one double-density MFM track in bytes. 11 sectors × 1088 bytes =
 /// 11,968 bytes; the remaining padding up to 12,668 bytes is the
 /// track-level gap the drive rotates through between passes.
 pub const MFM_TRACK_BYTES: usize = 12_668;
+
+/// Size in bytes of an MFM track holding `sectors_per_track` sectors.
+///
+/// A high-density track has twice the sectors at the same bit rate, on a disk
+/// turning at half the speed, so it is twice as long.
+#[must_use]
+pub const fn mfm_track_bytes(sectors_per_track: u32) -> usize {
+    MFM_TRACK_BYTES * sectors_per_track as usize / 11
+}
 
 /// MFM bytes per sector (header + data).
 pub const SECTOR_MFM_BYTES: usize = 1088;
@@ -51,7 +60,7 @@ pub const SECTOR_MFM_BYTES: usize = 1088;
 /// mangle later sectors if the boundary clock bits are wrong. This
 /// step matches vAmiga's `rectifyClockBit` fix-up pass.
 pub fn encode_mfm_track(track_sectors: &[u8], track_num: u8, sectors_per_track: u32) -> Vec<u8> {
-    let mut buf = vec![0xAAu8; MFM_TRACK_BYTES];
+    let mut buf = vec![0xAAu8; mfm_track_bytes(sectors_per_track)];
 
     for s in 0..sectors_per_track {
         let sector_data = &track_sectors[s as usize * 512..(s as usize + 1) * 512];
