@@ -15,7 +15,7 @@ keywords = ["amiga", "floppy", "mfm", "disk", "emulator"]
 categories = ["emulators"]
 
 [dependencies]
-format198x-commodore-amiga-adf = "0.3.0"
+format198x-commodore-amiga-adf = "0.3.14"
 serde = { workspace = true }
 
 [lints]
