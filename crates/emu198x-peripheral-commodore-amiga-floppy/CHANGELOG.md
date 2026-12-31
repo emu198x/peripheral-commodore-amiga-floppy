@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3](https://github.com/emu198x/peripheral-commodore-amiga-floppy/compare/emu198x-peripheral-commodore-amiga-floppy-v0.1.2...emu198x-peripheral-commodore-amiga-floppy-v0.1.3) - 2026-12-31
+
+### Added
+
+- read raw tracks from an extended ADF
+
 ## [0.1.2](https://github.com/emu198x/peripheral-commodore-amiga-floppy/compare/emu198x-peripheral-commodore-amiga-floppy-v0.1.1...emu198x-peripheral-commodore-amiga-floppy-v0.1.2) - 2026-12-23
 
 ### Fixed
