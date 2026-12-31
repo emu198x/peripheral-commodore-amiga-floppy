@@ -58,6 +58,7 @@ are implementations, not measurements of hardware.
 | Stepping, motor spin-up, index pulse, disk change, side select | Behaviour the tests describe; no source is named in the file header |
 | Drive identification | *Amiga Hardware Reference Manual*, appendix E |
 | MFM track encoding | A direct port of vAmiga's encoder; the tests fix its byte counts, sync positions and header layout |
+| Raw tracks from an extended ADF | The layout and the write-protect behaviour in UAE's `disk.c`; the turn time in the *Amiga Hardware Reference Manual*. The images are built by the tests, and none came from a real disk |
 | Writing decoded sectors back to the image | Round trip through the crate's own encoder |
 
 The chain of drives follows appendix E and the CIA-B port B description in
@@ -85,6 +86,12 @@ These are places where I don't know that the crate is right.
 - **How far the head travels.** It stops at cylinder 83, as in vAmiga and
   WinUAE. I found no drive maker's figure. Disks written to cylinder 81 show
   that real drives go at least that far.
+- **Cell spacing on a raw track.** An extended ADF records how many cells a
+  track has, but not how far apart they are. The crate spaces them evenly over
+  one revolution, as WinUAE does. A disk that varies the spacing within a track
+  won't read as it does on an Amiga.
+- **`UAE--ADF` images.** That form stores what followed the first sync word, not
+  where the revolution ended. The crate takes all of it as one revolution.
 - **Unformatted tracks.** Past a disk's last track the head reads noise. The
   crate repeats the same noise on every turn, and a real drive would not.
 
@@ -95,8 +102,8 @@ These are places where I don't know that the crate is right.
   not.
 - **Full magnetic write persistence.** Written MFM words go into a simplified
   capture buffer.
-- **Copy-protected and non-standard tracks.** Extended ADF is an open issue.
-  ([emu198x#104](https://github.com/emu198x/emu198x/issues/104))
+- **Writing to an extended ADF.** One reads as write-protected. High-density
+  extended ADFs, and raw tracks stored as more than one revolution, are refused.
 - **IPF images.** Mounting them is not done yet, and they need the track
   structure kept rather than flattened to sectors.
   ([emu198x#1284](https://github.com/emu198x/emu198x/issues/1284))

@@ -12,9 +12,9 @@ dependencies = [
 
 [[package]]
 name = "format198x-commodore-amiga-adf"
-version = "0.3.14"
+version = "0.3.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61bf228ef965cf7f0003e4e0c982a97258afd9775835c13480c92f656bdebf9b"
+checksum = "207ea5d9a4b5a9a0d0dbb3526a8b005e65e7f0a6124bce19cdfab079aec93b50"
 dependencies = [
  "format198x-commodore-amiga-dos",
 ]
