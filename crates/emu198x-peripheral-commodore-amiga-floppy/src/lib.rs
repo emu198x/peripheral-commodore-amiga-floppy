@@ -9,7 +9,7 @@ pub mod mfm;
 
 pub use chain::{AmigaFloppyChain, MAX_DRIVES};
 
-use format198x_commodore_amiga_adf::{Image, ImageMut};
+use format198x_commodore_amiga_adf::{ExtendedAdf, ExtendedTrack, Image, ImageMut};
 
 // `Adf` hands these back — its error, its geometry, and the two geometries an
 // Amiga floppy comes in — so a caller cannot use it without being able to name
@@ -31,22 +31,90 @@ use serde::{Deserialize, Serialize};
 /// machine and runtime downstream can take one as proof that the bytes really
 /// are a disk. The length is fixed here and no operation can change it: a
 /// sector write replaces 512 bytes in place.
+///
+/// An extended ADF is one of these too. Its bytes never change: a drive holding
+/// one reads as write-protected.
 pub struct Adf {
     bytes: Vec<u8>,
+    /// The tracks of an extended ADF. `None` for an ordinary one, whose tracks
+    /// are found in `bytes`.
+    extended: Option<Vec<ExtendedAdfTrack>>,
     /// Settled at construction from the image's length, so the drive can
     /// answer `sectors_per_track` without reopening the image.
     geometry: Geometry,
 }
 
+/// One track of an extended ADF, ready for the head.
+enum ExtendedAdfTrack {
+    Sectors(Vec<u8>),
+    /// `bits` cells of MFM, first cell in the top bit of `bytes[0]`.
+    Raw {
+        bytes: Vec<u8>,
+        bits: u32,
+    },
+    Unformatted,
+}
+
+impl ExtendedAdfTrack {
+    fn new(track: ExtendedTrack<'_>) -> Self {
+        match track {
+            ExtendedTrack::Sectors(sectors) => Self::Sectors(sectors.to_vec()),
+            ExtendedTrack::Raw { sync, data, bits } => {
+                // The older form keeps the sync word apart from the data that
+                // follows it on the disk.
+                let mut bytes = sync.map_or_else(Vec::new, |sync| sync.to_be_bytes().to_vec());
+                let bits = bits + bytes.len() as u32 * 8;
+                bytes.extend_from_slice(data);
+                Self::Raw { bytes, bits }
+            }
+            _ => Self::Unformatted,
+        }
+    }
+}
+
 impl Adf {
-    /// Read an image, failing if the bytes are not a DD or HD ADF.
+    /// Read an image, failing if the bytes are not a DD or HD ADF or an
+    /// extended ADF.
     ///
-    /// Rejects the containers an Amiga disk otherwise arrives in — IPF, DMS,
-    /// extended ADF, zip, gzip — by name rather than by complaining about the
-    /// size of a format the file never was (#1192).
+    /// Rejects the other containers an Amiga disk arrives in — IPF, DMS, zip,
+    /// gzip — by name rather than by complaining about the size of a format the
+    /// file never was (#1192).
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, AdfError> {
+        if ExtendedAdf::is_extended(&bytes) {
+            let disk = ExtendedAdf::open(&bytes)?;
+            let tracks: Vec<_> = disk
+                .tracks()
+                .iter()
+                .copied()
+                .map(ExtendedAdfTrack::new)
+                .collect();
+            let geometry = Geometry {
+                cylinders: tracks.len().div_ceil(2) as u16,
+                ..DD
+            };
+            return Ok(Self {
+                bytes,
+                extended: Some(tracks),
+                geometry,
+            });
+        }
         let geometry = Image::open(&bytes)?.geometry();
-        Ok(Self { bytes, geometry })
+        Ok(Self {
+            bytes,
+            extended: None,
+            geometry,
+        })
+    }
+
+    /// Whether this is an extended ADF. Those have no sector view, so
+    /// [`image`](Self::image) and [`image_mut`](Self::image_mut) refuse them.
+    #[must_use]
+    pub fn is_extended(&self) -> bool {
+        self.extended.is_some()
+    }
+
+    fn extended_track(&self, cyl: u32, head: u32) -> Option<&ExtendedAdfTrack> {
+        self.extended.as_ref()?.get((cyl * 2 + head) as usize)
     }
 
     /// The image's cylinders, heads and sectors per track.
@@ -76,12 +144,28 @@ impl Adf {
 ///
 /// The floppy drive holds a `Box<dyn DiskImage>` and delegates track encoding
 /// and write-back through this interface. `AdfDiskImage` is the only
-/// implementation today; IPF is #1192.
+/// implementation today, for ordinary and extended ADFs; IPF is #1192.
 pub trait DiskImage: Send {
     /// Encode the specified track as raw MFM bytes for the drive read path.
     ///
     /// `None` when the head is somewhere this disk has no track.
     fn encode_mfm_track(&self, cyl: u32, head: u32) -> Option<Vec<u8>>;
+
+    /// The length in cells of a track kept as raw MFM, or `None` for a track
+    /// encoded from sectors.
+    ///
+    /// [`encode_mfm_track`](Self::encode_mfm_track) returns that many cells,
+    /// padded to a whole byte, the first cell being the one at the index pulse.
+    /// Whatever its length, the track passes under the head in one revolution.
+    fn raw_track_cells(&self, _cyl: u32, _head: u32) -> Option<u32> {
+        None
+    }
+
+    /// Whether any of the disk may be raw, so that where a track starts and
+    /// ends against the index pulse has to be kept.
+    fn may_have_raw_tracks(&self) -> bool {
+        false
+    }
 
     /// Number of sectors per track (11 for DD, 22 for HD).
     fn sectors_per_track(&self) -> u32;
@@ -102,7 +186,8 @@ pub trait DiskImage: Send {
     fn save_data(&self) -> Option<Vec<u8>>;
 }
 
-/// ADF disk image wrapper implementing `DiskImage`.
+/// ADF disk image wrapper implementing `DiskImage`. An extended ADF is always
+/// write-protected.
 pub struct AdfDiskImage {
     adf: Adf,
     /// Mount writability. `false` = the write-protect tab is on:
@@ -130,6 +215,17 @@ impl AdfDiskImage {
 impl DiskImage for AdfDiskImage {
     fn encode_mfm_track(&self, cyl: u32, head: u32) -> Option<Vec<u8>> {
         let track_num = (cyl * 2 + head) as u8;
+        if self.adf.is_extended() {
+            return match self.adf.extended_track(cyl, head)? {
+                ExtendedAdfTrack::Sectors(sectors) => Some(encode_mfm_track(
+                    sectors,
+                    track_num,
+                    self.sectors_per_track(),
+                )),
+                ExtendedAdfTrack::Raw { bytes, .. } => Some(bytes.clone()),
+                ExtendedAdfTrack::Unformatted => None,
+            };
+        }
         let image = self.adf.image().ok()?;
         // Straight from the image with no copy: an ADF stores a track's
         // sectors contiguously, so this is one run of bytes.
@@ -147,8 +243,19 @@ impl DiskImage for AdfDiskImage {
         u32::from(self.adf.geometry().sectors_per_track)
     }
 
+    fn raw_track_cells(&self, cyl: u32, head: u32) -> Option<u32> {
+        match self.adf.extended_track(cyl, head)? {
+            ExtendedAdfTrack::Raw { bits, .. } => Some(*bits),
+            _ => None,
+        }
+    }
+
+    fn may_have_raw_tracks(&self) -> bool {
+        self.adf.is_extended()
+    }
+
     fn is_writable(&self) -> bool {
-        self.writable
+        self.writable && !self.adf.is_extended()
     }
 
     fn write_sector(&mut self, cyl: u32, head: u32, sector: u32, data: &[u8]) -> bool {
@@ -196,8 +303,10 @@ const MOTOR_SPINUP_TICKS: u32 = 350_000;
 /// A 300-RPM drive completes five revolutions per second.
 const REVOLUTIONS_PER_SECOND: u64 = 5;
 
-/// Nearest whole E-clock count for one 300-RPM revolution.
-const fn index_pulse_ticks(e_clock_hz: u64) -> u64 {
+/// Nearest whole E-clock count for one 300-RPM revolution: the time from one
+/// index pulse to the next.
+#[must_use]
+pub const fn index_pulse_ticks(e_clock_hz: u64) -> u64 {
     (e_clock_hz + REVOLUTIONS_PER_SECOND / 2) / REVOLUTIONS_PER_SECOND
 }
 
@@ -587,6 +696,38 @@ impl AmigaFloppyDrive {
                     unformatted_track(self.cylinder, self.head, disk.sectors_per_track())
                 }),
         )
+    }
+
+    /// The length in cells of the track under the head when it is held as raw
+    /// MFM, or `None` when it is encoded from sectors or there is no disk.
+    ///
+    /// [`encode_mfm_track`](Self::encode_mfm_track) returns that many cells,
+    /// padded to a whole byte. The disk turns at the same speed whatever is
+    /// written on it, so a track with more cells passes them faster.
+    #[must_use]
+    pub fn raw_track_cells(&self) -> Option<u32> {
+        self.disk
+            .as_ref()?
+            .raw_track_cells(self.cylinder, self.head)
+    }
+
+    /// Whether the disk may have raw tracks, on which the distance from the
+    /// index pulse matters. See [`position_in`](Self::position_in).
+    #[must_use]
+    pub fn may_have_raw_tracks(&self) -> bool {
+        self.disk
+            .as_ref()
+            .is_some_and(|disk| disk.may_have_raw_tracks())
+    }
+
+    /// How far round the disk the head is, counted in `parts` of a revolution
+    /// from the index pulse. With the length of a raw track as `parts`, this is
+    /// the cell under the head.
+    #[must_use]
+    pub fn position_in(&self, parts: u32, e_clock_hz: u64) -> u32 {
+        let turned = u64::from(self.index_timer) * u64::from(parts);
+        // Less than `parts`, as the timer is less than a revolution.
+        (turned / index_pulse_ticks(e_clock_hz)) as u32
     }
 
     pub fn read_data_available(&self) -> bool {
